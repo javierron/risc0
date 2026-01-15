@@ -6,6 +6,7 @@ members = [
   "bn254",
   "browser-verify",
   "c-guest/host",
+  "c-guest/verifier",
   "c-guest/platform",
   "c-kzg",
   "chess",

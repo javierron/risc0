@@ -14,17 +14,17 @@
 
 use std::{fs, path::PathBuf, process::Command};
 
-fn cpp_toolchain() -> PathBuf {
-    let rzup = rzup::Rzup::new().unwrap();
-    let Some((version, path)) = rzup
-        .get_default_version(&rzup::Component::CppToolchain)
-        .unwrap()
-    else {
-        panic!("Risc Zero C++ toolchain not found. Try running `rzup install cpp`");
-    };
-    println!("Using C++ toolchain version {version}");
-    path
-}
+//fn cpp_toolchain() -> PathBuf {
+//    let rzup = rzup::Rzup::new().unwrap();
+//    let Some((version, path)) = rzup
+//        .get_default_version(&rzup::Component::CppToolchain)
+//        .unwrap()
+//    else {
+//        panic!("Risc Zero C++ toolchain not found. Try running `rzup install cpp`");
+//    };
+//    println!("Using C++ toolchain version {version}");
+//    path
+//}
 
 fn rust_toolchain() -> PathBuf {
     let rzup = rzup::Rzup::new().unwrap();
@@ -43,7 +43,7 @@ fn main() {
         return;
     }
 
-    let gcc_path = cpp_toolchain().join("bin/riscv32-unknown-elf-gcc");
+    //let gcc_path = cpp_toolchain().join("bin/riscv32-unknown-elf-gcc");
 
     let guest_dir = fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
         .unwrap()
@@ -75,23 +75,23 @@ fn main() {
         .unwrap();
 
     // Build the C code using gcc
-    Command::new(gcc_path)
-        .arg("-nostartfiles")
-        .arg(guest_dir.join("main.c"))
-        .arg("-o")
-        .arg(guest_dir.join("out").join("main"))
-        .arg(format!(
-            "-L{}",
-            guest_dir
-                .join("out")
-                .join("platform")
-                .join("riscv32im-risc0-zkvm-elf")
-                .join("release")
-                .display()
-        ))
-        .arg("-lzkvm_platform")
-        .arg("-T")
-        .arg(guest_dir.join("riscv32im-risc0-zkvm-elf.ld"))
-        .status()
-        .unwrap();
+    //Command::new(gcc_path)
+    //    .arg("-nostartfiles")
+    //    .arg(guest_dir.join("main.c"))
+    //    .arg("-o")
+    //    .arg(guest_dir.join("out").join("main"))
+    //    .arg(format!(
+    //        "-L{}",
+    //        guest_dir
+    //            .join("out")
+    //            .join("platform")
+    //            .join("riscv32im-risc0-zkvm-elf")
+    //            .join("release")
+    //            .display()
+    //    ))
+    //    .arg("-lzkvm_platform")
+    //    .arg("-T")
+    //    .arg(guest_dir.join("riscv32im-risc0-zkvm-elf.ld"))
+    //    .status()
+    //    .unwrap();
 }

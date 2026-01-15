@@ -2,6 +2,10 @@
 #       Only use this if you'd like to build manually
 
 ROOT_DIR:=$(strip $(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
+OBJDIR := ./guest/out/obj
+TARGET := ./guest/out/main
+SRCS := $(wildcard ./guest/*.c)
+OBJS := $(patsubst ./guest/%.c,$(OBJDIR)/%.o,$(SRCS))
 
 ifeq ($(OS),Windows_NT)
 $(error Windows not supported)
@@ -42,9 +46,26 @@ gcc:
 		echo "riscv32 toolchain already exists, skipping step"; \
     fi
 
+
+$(TARGET): $(OBJS) | $(OUTDIR)
+	${ROOT_DIR}riscv32im-${MACHINE}/bin/riscv32-unknown-elf-gcc -nostartfiles $(OBJS) -o $@ -L${ROOT_DIR}guest/out/platform/riscv32im-risc0-zkvm-elf/release -lzkvm_platform -T ./guest/riscv32im-risc0-zkvm-elf.ld -D DEFINE_ZKVM
+
+
+$(OBJDIR)/%.o: ./guest/%.c | $(OBJDIR)
+	${ROOT_DIR}riscv32im-${MACHINE}/bin/riscv32-unknown-elf-gcc -nostartfiles -c $< -o $@ -L${ROOT_DIR}guest/out/platform/riscv32im-risc0-zkvm-elf/release -lzkvm_platform -I./guest -D DEFINE_ZKVM
+
+$(OUTDIR):
+	mkdir -p $@
+
+$(OBJDIR):
+	mkdir -p $@
+
+.PHONY: test
+test: $(TARGET)
+	echo $(TARGET)
+
 .PHONY: guest
-guest: gcc platform
-	${ROOT_DIR}riscv32im-${MACHINE}/bin/riscv32-unknown-elf-gcc -nostartfiles ./guest/main.c -o ./guest/out/main -L${ROOT_DIR}guest/out/platform/riscv32im-risc0-zkvm-elf/release -lzkvm_platform -T ./guest/riscv32im-risc0-zkvm-elf.ld -D DEFINE_ZKVM
+guest: gcc platform $(TARGET)
 
 .PHONY: execute
 execute: guest
@@ -52,4 +73,13 @@ execute: guest
 
 .PHONY: prove
 prove: guest
-	cargo run -p c-guest-host
+	RUST_LOG=debug RUST_BACKTRACE=1 cargo run -p c-guest-host
+
+.PHONY: verify
+verify: guest
+	cargo run -p verifier
+
+
+.PHONY: assemble
+assemble:
+	gcc -o program program.s

@@ -1,40 +1,34 @@
-// Copyright 2024 RISC Zero, Inc.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
+#include "chibicc.h"
 #include "out/platform/platform.h"
-#include <assert.h>
-#include <stdint.h>
 
-union u32_cast {
-  uint32_t value;
-  uint8_t buffer[4];
-};
+// Large buffers in static storage to avoid stack overflow
+// (RISC0 stack is only ~2 MiB, these would overflow it)
+static uint8_t in_buffer[128 * 1024];  // 512 KiB
 
 int main() {
   init_allocator();
   // TODO introduce entropy into memory image (for zk)
   sha256_state* hasher = init_sha256();
+  cg_log_init(hasher);
 
-  // Read two u32 values from the host, assuming LE byte order.
-  union u32_cast a;
-  union u32_cast b;
-  assert(env_read(a.buffer, 4) == 4);
-  assert(env_read(b.buffer, 4) == 4);
+  // Read input from the host
+  size_t read_len = env_read(in_buffer, sizeof(in_buffer));
+  if (read_len >= sizeof(in_buffer)) {
+    read_len = sizeof(in_buffer) - 1;
+  }
+  in_buffer[read_len] = '\0';
+  // if (read_len + 1 < sizeof(in_buffer)) {
+  //   memset(in_buffer + read_len + 1, 0, sizeof(in_buffer) - (read_len + 1));
+  // }
 
-  a.value *= b.value;
+  env_commit(hasher, (const uint8_t *)".file 1 \"/home/javier/main.c\"\n", 30);
 
-  env_commit(hasher, a.buffer, sizeof(a.buffer));
+  Token *tok = tokenize(in_buffer);
+  Obj *prog = parse(tok);
+
+  // Traverse the AST to emit assembly directly to env_commit.
+  codegen(prog, hasher);
+
   env_exit(hasher, 0);
 
   return 0;
