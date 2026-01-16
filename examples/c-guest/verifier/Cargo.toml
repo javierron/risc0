@@ -11,6 +11,8 @@ risc0-binfmt = { path = "../../../risc0/binfmt", default-features = false }
 risc0-zkos-v1compat = { path = "../../../risc0/zkos/v1compat" }
 bytemuck = "1.15"
 bincode = "1"
+sha2 = "0.10"
+hex = "0.4"
 
 [build-dependencies]
 risc0-build = { path = "../../../risc0/build/" }

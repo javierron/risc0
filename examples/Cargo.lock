@@ -5274,11 +5274,13 @@ dependencies = [
  "anyhow",
  "bincode",
  "bytemuck",
+ "hex",
  "risc0-binfmt",
  "risc0-build",
  "risc0-zkos-v1compat",
  "risc0-zkvm",
  "rzup",
+ "sha2",
  "tracing-subscriber 0.3.19",
 ]
 

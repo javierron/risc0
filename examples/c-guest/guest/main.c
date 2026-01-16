@@ -21,6 +21,13 @@ int main() {
   //   memset(in_buffer + read_len + 1, 0, sizeof(in_buffer) - (read_len + 1));
   // }
 
+  // Hash the input and commit the hash to the journal
+  sha256_state* input_hasher = init_sha256();
+  sha256_update(input_hasher, in_buffer, read_len);
+  Digest* input_hash = sha256_finalize(input_hasher);
+  // Commit the input hash (32 bytes = 8 words * 4 bytes/word)
+  env_commit(hasher, (const uint8_t *)input_hash, 32);
+
   env_commit(hasher, (const uint8_t *)".file 1 \"/home/javier/main.c\"\n", 30);
 
   Token *tok = tokenize(in_buffer);
