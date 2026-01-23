@@ -1,3 +1,5 @@
+#define DEFINE_ZKVM 69
+
 static unsigned short func_1(void)
 { 
     int l_2[3];
@@ -27,5 +29,5 @@ int main (void)
 {
     int print_hash_value = 0;
     func_1();
-    return 0;
+    return DEFINE_ZKVM;
 }

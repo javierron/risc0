@@ -69,7 +69,7 @@ guest: gcc platform $(TARGET)
 
 .PHONY: execute
 execute: guest
-	RISC0_DEV_MODE=true cargo run -p c-guest-host
+	RUST_LOG=debug RUST_BACKTRACE=1 RISC0_DEV_MODE=true cargo run -p c-guest-host
 
 .PHONY: prove
 prove: guest

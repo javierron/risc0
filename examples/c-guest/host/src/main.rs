@@ -13,11 +13,93 @@
 // limitations under the License.
 
 use std::fs;
+use std::path::Path;
 
 use risc0_binfmt::ProgramBinary;
 use risc0_zkos_v1compat::V1COMPAT_ELF;
 use risc0_zkvm::{default_prover, ExecutorEnv};
 
+/// Represents a file to be sent to the guest compiler
+struct InputFile {
+    filename: String,
+    contents: Vec<u8>,
+}
+
+/// Build the manifest buffer for multiple input files.
+/// 
+/// Format:
+///   [4 bytes: num_files (u32)]
+///   For each file:
+///     [4 bytes: filename_len (u32)]
+///     [filename_len bytes: filename]
+///     [4 bytes: offset from start of buffer (u32)]
+///     [4 bytes: size (u32)]
+///   [file contents at their specified offsets...]
+fn build_manifest(files: &[InputFile]) -> Vec<u8> {
+    let num_files = files.len() as u32;
+    
+    // Calculate the size of the manifest header
+    let mut header_size: usize = 4; // num_files
+    for file in files {
+        header_size += 4; // filename_len
+        header_size += file.filename.len(); // filename
+        header_size += 4; // offset
+        header_size += 4; // size
+    }
+    
+    // Calculate offsets for each file's contents
+    let mut offsets = Vec::with_capacity(files.len());
+    let mut current_offset = header_size;
+    for file in files {
+        offsets.push(current_offset as u32);
+        current_offset += file.contents.len();
+    }
+    
+    // Build the buffer
+    let mut buffer = Vec::with_capacity(current_offset);
+    
+    // Write num_files
+    buffer.extend_from_slice(&num_files.to_le_bytes());
+    
+    // Write file entries
+    for (i, file) in files.iter().enumerate() {
+        // Write filename_len
+        let filename_len = file.filename.len() as u32;
+        buffer.extend_from_slice(&filename_len.to_le_bytes());
+        
+        // Write filename
+        buffer.extend_from_slice(file.filename.as_bytes());
+        
+        // Write offset
+        buffer.extend_from_slice(&offsets[i].to_le_bytes());
+        
+        // Write size
+        let size = file.contents.len() as u32;
+        buffer.extend_from_slice(&size.to_le_bytes());
+    }
+    
+    // Write file contents
+    for file in files {
+        buffer.extend_from_slice(&file.contents);
+    }
+    
+    buffer
+}
+
+/// Load input files from a list of paths
+fn load_files(paths: &[&str]) -> anyhow::Result<Vec<InputFile>> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let contents = fs::read(path)?;
+        // Use just the filename (not the full path) as the identifier
+        let filename = Path::new(path)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string());
+        files.push(InputFile { filename, contents });
+    }
+    Ok(files)
+}
 
 fn main() -> anyhow::Result<()> {
     // Initialize tracing. In order to view logs, run `RUST_LOG=info cargo run`
@@ -31,9 +113,13 @@ fn main() -> anyhow::Result<()> {
     let program_binary = ProgramBinary::new(&guest_elf, V1COMPAT_ELF);
     let consensus_elf = program_binary.encode();
 
-    // Read program source from file
-    let program_source = fs::read_to_string("./main.c")?;
-    let bytes_i8: Vec<i8> = program_source.as_bytes().iter().map(|&b| b as i8).collect();
+    // Load input files (first file is the main file to compile)
+    // Add additional files here for #include support
+    let input_files = load_files(&["./main.c"])?;
+    
+    // Build the manifest buffer
+    let manifest = build_manifest(&input_files);
+    let bytes_i8: Vec<i8> = manifest.iter().map(|&b| b as i8).collect();
 
     let env = ExecutorEnv::builder()
         .write_slice(&bytes_i8)

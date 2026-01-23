@@ -55,6 +55,18 @@ static void pop(char *arg) {
   depth--;
 }
 
+static void pushf(void) {
+  cg_log_print("  sub $8, %%rsp");
+  cg_log_print("  movsd %%xmm0, (%%rsp)");
+  depth++;
+}
+
+static void popf(int reg) {
+  cg_log_print("  movsd (%%rsp), %%xmm%d", reg);
+  cg_log_print("  add $8, %%rsp");
+  depth--;
+}
+
 // Round up `n` to the nearest multiple of `align`. For instance,
 // align_to(5, 8) returns 8 and align_to(11, 8) returns 16.
 int align_to(int n, int align) {
@@ -66,13 +78,23 @@ int align_to(int n, int align) {
 static void gen_addr(Node *node) {
   switch (node->kind) {
   case ND_VAR:
+    // Local variable
     if (node->var->is_local) {
-      // Local variable
       cg_log_print("  lea %d(%%rbp), %%rax", node->var->offset);
-    } else {
-      // Global variable
-      cg_log_print("  lea %s(%%rip), %%rax", node->var->name);
+      return;
     }
+
+    // Function
+    if (node->ty->kind == TY_FUNC) {
+      if (node->var->is_definition)
+        cg_log_print("  lea %s(%%rip), %%rax", node->var->name);
+      else
+        cg_log_print("  mov %s@GOTPCREL(%%rip), %%rax", node->var->name);
+      return;
+    }
+
+    // Global variable
+    cg_log_print("  lea %s(%%rip), %%rax", node->var->name);
     return;
   case ND_DEREF:
     gen_expr(node->lhs);
@@ -92,13 +114,23 @@ static void gen_addr(Node *node) {
 
 // Load a value from where %rax is pointing to.
 static void load(Type *ty) {
-  if (ty->kind == TY_ARRAY || ty->kind == TY_STRUCT || ty->kind == TY_UNION) {
+  switch (ty->kind) {
+  case TY_ARRAY:
+  case TY_STRUCT:
+  case TY_UNION:
+  case TY_FUNC:
     // If it is an array, do not attempt to load a value to the
     // register because in general we can't load an entire array to a
     // register. As a result, the result of an evaluation of an array
     // becomes not the array itself but the address of the array.
     // This is where "array is automatically converted to a pointer to
     // the first element of the array in C" occurs.
+    return;
+  case TY_FLOAT:
+    cg_log_print("  movss (%%rax), %%xmm0");
+    return;
+  case TY_DOUBLE:
+    cg_log_print("  movsd (%%rax), %%xmm0");
     return;
   }
 
@@ -123,11 +155,19 @@ static void load(Type *ty) {
 static void store(Type *ty) {
   pop("%rdi");
 
-  if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) {
+  switch (ty->kind) {
+  case TY_STRUCT:
+  case TY_UNION:
     for (int i = 0; i < ty->size; i++) {
       cg_log_print("  mov %d(%%rax), %%r8b", i);
       cg_log_print("  mov %%r8b, %d(%%rdi)", i);
     }
+    return;
+  case TY_FLOAT:
+    cg_log_print("  movss %%xmm0, (%%rdi)");
+    return;
+  case TY_DOUBLE:
+    cg_log_print("  movsd %%xmm0, (%%rdi)");
     return;
   }
 
@@ -142,13 +182,24 @@ static void store(Type *ty) {
 }
 
 static void cmp_zero(Type *ty) {
+  switch (ty->kind) {
+  case TY_FLOAT:
+    cg_log_print("  xorps %%xmm1, %%xmm1");
+    cg_log_print("  ucomiss %%xmm1, %%xmm0");
+    return;
+  case TY_DOUBLE:
+    cg_log_print("  xorpd %%xmm1, %%xmm1");
+    cg_log_print("  ucomisd %%xmm1, %%xmm0");
+    return;
+  }
+
   if (is_integer(ty) && ty->size <= 4)
     cg_log_print("  cmp $0, %%eax");
   else
     cg_log_print("  cmp $0, %%rax");
 }
 
-enum { I8, I16, I32, I64, U8, U16, U32, U64 };
+enum { I8, I16, I32, I64, U8, U16, U32, U64, F32, F64 };
 
 static int getTypeId(Type *ty) {
   switch (ty->kind) {
@@ -160,6 +211,10 @@ static int getTypeId(Type *ty) {
     return ty->is_unsigned ? U32 : I32;
   case TY_LONG:
     return ty->is_unsigned ? U64 : I64;
+  case TY_FLOAT:
+    return F32;
+  case TY_DOUBLE:
+    return F64;
   }
   return U64;
 }
@@ -169,19 +224,57 @@ static char i32i8[] = "movsbl %al, %eax";
 static char i32u8[] = "movzbl %al, %eax";
 static char i32i16[] = "movswl %ax, %eax";
 static char i32u16[] = "movzwl %ax, %eax";
+static char i32f32[] = "cvtsi2ssl %eax, %xmm0";
 static char i32i64[] = "movsxd %eax, %rax";
+static char i32f64[] = "cvtsi2sdl %eax, %xmm0";
+
+static char u32f32[] = "mov %eax, %eax; cvtsi2ssq %rax, %xmm0";
 static char u32i64[] = "mov %eax, %eax";
+static char u32f64[] = "mov %eax, %eax; cvtsi2sdq %rax, %xmm0";
+
+static char i64f32[] = "cvtsi2ssq %rax, %xmm0";
+static char i64f64[] = "cvtsi2sdq %rax, %xmm0";
+
+static char u64f32[] = "cvtsi2ssq %rax, %xmm0";
+static char u64f64[] =
+  "test %rax,%rax; js 1f; pxor %xmm0,%xmm0; cvtsi2sd %rax,%xmm0; jmp 2f; "
+  "1: mov %rax,%rdi; and $1,%eax; pxor %xmm0,%xmm0; shr %rdi; "
+  "or %rax,%rdi; cvtsi2sd %rdi,%xmm0; addsd %xmm0,%xmm0; 2:";
+
+static char f32i8[] = "cvttss2sil %xmm0, %eax; movsbl %al, %eax";
+static char f32u8[] = "cvttss2sil %xmm0, %eax; movzbl %al, %eax";
+static char f32i16[] = "cvttss2sil %xmm0, %eax; movswl %ax, %eax";
+static char f32u16[] = "cvttss2sil %xmm0, %eax; movzwl %ax, %eax";
+static char f32i32[] = "cvttss2sil %xmm0, %eax";
+static char f32u32[] = "cvttss2siq %xmm0, %rax";
+static char f32i64[] = "cvttss2siq %xmm0, %rax";
+static char f32u64[] = "cvttss2siq %xmm0, %rax";
+static char f32f64[] = "cvtss2sd %xmm0, %xmm0";
+
+static char f64i8[] = "cvttsd2sil %xmm0, %eax; movsbl %al, %eax";
+static char f64u8[] = "cvttsd2sil %xmm0, %eax; movzbl %al, %eax";
+static char f64i16[] = "cvttsd2sil %xmm0, %eax; movswl %ax, %eax";
+static char f64u16[] = "cvttsd2sil %xmm0, %eax; movzwl %ax, %eax";
+static char f64i32[] = "cvttsd2sil %xmm0, %eax";
+static char f64u32[] = "cvttsd2siq %xmm0, %rax";
+static char f64f32[] = "cvtsd2ss %xmm0, %xmm0";
+static char f64i64[] = "cvttsd2siq %xmm0, %rax";
+static char f64u64[] = "cvttsd2siq %xmm0, %rax";
 
 static char *cast_table[][10] = {
-  // i8   i16     i32   i64     u8     u16     u32   u64
-  {NULL,  NULL,   NULL, i32i64, i32u8, i32u16, NULL, i32i64}, // i8
-  {i32i8, NULL,   NULL, i32i64, i32u8, i32u16, NULL, i32i64}, // i16
-  {i32i8, i32i16, NULL, i32i64, i32u8, i32u16, NULL, i32i64}, // i32
-  {i32i8, i32i16, NULL, NULL,   i32u8, i32u16, NULL, NULL},   // i64
-  {i32i8, NULL,   NULL, i32i64, NULL,  NULL,   NULL, i32i64}, // u8
-  {i32i8, i32i16, NULL, i32i64, i32u8, NULL,   NULL, i32i64}, // u16
-  {i32i8, i32i16, NULL, u32i64, i32u8, i32u16, NULL, u32i64}, // u32
-  {i32i8, i32i16, NULL, NULL,   i32u8, i32u16, NULL, NULL},   // u64
+  // i8   i16     i32     i64     u8     u16     u32     u64     f32     f64
+  {NULL,  NULL,   NULL,   i32i64, i32u8, i32u16, NULL,   i32i64, i32f32, i32f64}, // i8
+  {i32i8, NULL,   NULL,   i32i64, i32u8, i32u16, NULL,   i32i64, i32f32, i32f64}, // i16
+  {i32i8, i32i16, NULL,   i32i64, i32u8, i32u16, NULL,   i32i64, i32f32, i32f64}, // i32
+  {i32i8, i32i16, NULL,   NULL,   i32u8, i32u16, NULL,   NULL,   i64f32, i64f64}, // i64
+
+  {i32i8, NULL,   NULL,   i32i64, NULL,  NULL,   NULL,   i32i64, i32f32, i32f64}, // u8
+  {i32i8, i32i16, NULL,   i32i64, i32u8, NULL,   NULL,   i32i64, i32f32, i32f64}, // u16
+  {i32i8, i32i16, NULL,   u32i64, i32u8, i32u16, NULL,   u32i64, u32f32, u32f64}, // u32
+  {i32i8, i32i16, NULL,   NULL,   i32u8, i32u16, NULL,   NULL,   u64f32, u64f64}, // u64
+
+  {f32i8, f32i16, f32i32, f32i64, f32u8, f32u16, f32u32, f32u64, NULL,   f32f64}, // f32
+  {f64i8, f64i16, f64i32, f64i64, f64u8, f64u16, f64u32, f64u64, f64f32, NULL},   // f64
 };
 
 static void cast(Type *from, Type *to) {
@@ -201,6 +294,18 @@ static void cast(Type *from, Type *to) {
     cg_log_print("  %s", cast_table[t1][t2]);
 }
 
+static void push_args(Node *args) {
+  if (args) {
+    push_args(args->next);
+
+    gen_expr(args);
+    if (is_flonum(args->ty))
+      pushf();
+    else
+      push();
+  }
+}
+
 // Generate code for a given node.
 static void gen_expr(Node *node) {
   cg_log_print("  .loc 1 %d", node->tok->line_no);
@@ -208,11 +313,43 @@ static void gen_expr(Node *node) {
   switch (node->kind) {
   case ND_NULL_EXPR:
     return;
-  case ND_NUM:
+  case ND_NUM: {
+    union { float f32; double f64; uint32_t u32; uint64_t u64; } u;
+
+    switch (node->ty->kind) {
+    case TY_FLOAT:
+      u.f32 = node->fval;
+      cg_log_print("  mov $%u, %%eax  # float %f", u.u32, node->fval);
+      cg_log_print("  movq %%rax, %%xmm0");
+      return;
+    case TY_DOUBLE:
+      u.f64 = node->fval;
+      cg_log_print("  mov $%lu, %%rax  # double %f", u.u64, node->fval);
+      cg_log_print("  movq %%rax, %%xmm0");
+      return;
+    }
+
     cg_log_print("  mov $%" PRId64 ", %%rax", node->val);
     return;
+  }
   case ND_NEG:
     gen_expr(node->lhs);
+
+    switch (node->ty->kind) {
+    case TY_FLOAT:
+      cg_log_print("  mov $1, %%rax");
+      cg_log_print("  shl $31, %%rax");
+      cg_log_print("  movq %%rax, %%xmm1");
+      cg_log_print("  xorps %%xmm1, %%xmm0");
+      return;
+    case TY_DOUBLE:
+      cg_log_print("  mov $1, %%rax");
+      cg_log_print("  shl $63, %%rax");
+      cg_log_print("  movq %%rax, %%xmm1");
+      cg_log_print("  xorpd %%xmm1, %%xmm0");
+      return;
+    }
+
     cg_log_print("  neg %%rax");
     return;
   case ND_VAR:
@@ -255,7 +392,7 @@ static void gen_expr(Node *node) {
   case ND_COND: {
     int c = count();
     gen_expr(node->cond);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->cond->ty);
     cg_log_print("  je .L.else.%d", c);
     gen_expr(node->then);
     cg_log_print("  jmp .L.end.%d", c);
@@ -266,7 +403,7 @@ static void gen_expr(Node *node) {
   }
   case ND_NOT:
     gen_expr(node->lhs);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->lhs->ty);
     cg_log_print("  sete %%al");
     cg_log_print("  movzx %%al, %%rax");
     return;
@@ -277,10 +414,10 @@ static void gen_expr(Node *node) {
   case ND_LOGAND: {
     int c = count();
     gen_expr(node->lhs);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->lhs->ty);
     cg_log_print("  je .L.false.%d", c);
     gen_expr(node->rhs);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->rhs->ty);
     cg_log_print("  je .L.false.%d", c);
     cg_log_print("  mov $1, %%rax");
     cg_log_print("  jmp .L.end.%d", c);
@@ -292,10 +429,10 @@ static void gen_expr(Node *node) {
   case ND_LOGOR: {
     int c = count();
     gen_expr(node->lhs);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->lhs->ty);
     cg_log_print("  jne .L.true.%d", c);
     gen_expr(node->rhs);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->rhs->ty);
     cg_log_print("  jne .L.true.%d", c);
     cg_log_print("  mov $0, %%rax");
     cg_log_print("  jmp .L.end.%d", c);
@@ -305,23 +442,22 @@ static void gen_expr(Node *node) {
     return;
   }
   case ND_FUNCALL: {
-    int nargs = 0;
+    push_args(node->args);
+    gen_expr(node->lhs);
+
+    int gp = 0, fp = 0;
     for (Node *arg = node->args; arg; arg = arg->next) {
-      gen_expr(arg);
-      push();
-      nargs++;
+      if (is_flonum(arg->ty))
+        popf(fp++);
+      else
+        pop(argreg64[gp++]);
     }
 
-    for (int i = nargs - 1; i >= 0; i--)
-      pop(argreg64[i]);
-
-    cg_log_print("  mov $0, %%rax");
-
     if (depth % 2 == 0) {
-      cg_log_print("  call %s", node->funcname);
+      cg_log_print("  call *%%rax");
     } else {
       cg_log_print("  sub $8, %%rsp");
-      cg_log_print("  call %s", node->funcname);
+      cg_log_print("  call *%%rax");
       cg_log_print("  add $8, %%rsp");
     }
 
@@ -347,6 +483,55 @@ static void gen_expr(Node *node) {
     }
     return;
   }
+  }
+
+  if (is_flonum(node->lhs->ty)) {
+    gen_expr(node->rhs);
+    pushf();
+    gen_expr(node->lhs);
+    popf(1);
+
+    char *sz = (node->lhs->ty->kind == TY_FLOAT) ? "ss" : "sd";
+
+    switch (node->kind) {
+    case ND_ADD:
+      cg_log_print("  add%s %%xmm1, %%xmm0", sz);
+      return;
+    case ND_SUB:
+      cg_log_print("  sub%s %%xmm1, %%xmm0", sz);
+      return;
+    case ND_MUL:
+      cg_log_print("  mul%s %%xmm1, %%xmm0", sz);
+      return;
+    case ND_DIV:
+      cg_log_print("  div%s %%xmm1, %%xmm0", sz);
+      return;
+    case ND_EQ:
+    case ND_NE:
+    case ND_LT:
+    case ND_LE:
+      cg_log_print("  ucomi%s %%xmm0, %%xmm1", sz);
+
+      if (node->kind == ND_EQ) {
+        cg_log_print("  sete %%al");
+        cg_log_print("  setnp %%dl");
+        cg_log_print("  and %%dl, %%al");
+      } else if (node->kind == ND_NE) {
+        cg_log_print("  setne %%al");
+        cg_log_print("  setp %%dl");
+        cg_log_print("  or %%dl, %%al");
+      } else if (node->kind == ND_LT) {
+        cg_log_print("  seta %%al");
+      } else {
+        cg_log_print("  setae %%al");
+      }
+
+      cg_log_print("  and $1, %%al");
+      cg_log_print("  movzb %%al, %%rax");
+      return;
+    }
+
+    error_tok(node->tok, "invalid expression");
   }
 
   gen_expr(node->rhs);
@@ -393,13 +578,13 @@ static void gen_expr(Node *node) {
       cg_log_print("  mov %%rdx, %%rax");
     return;
   case ND_BITAND:
-    cg_log_print("  and %%rdi, %%rax");
+    cg_log_print("  and %s, %s", di, ax);
     return;
   case ND_BITOR:
-    cg_log_print("  or %%rdi, %%rax");
+    cg_log_print("  or %s, %s", di, ax);
     return;
   case ND_BITXOR:
-    cg_log_print("  xor %%rdi, %%rax");
+    cg_log_print("  xor %s, %s", di, ax);
     return;
   case ND_EQ:
   case ND_NE:
@@ -448,7 +633,7 @@ static void gen_stmt(Node *node) {
   case ND_IF: {
     int c = count();
     gen_expr(node->cond);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->cond->ty);
     cg_log_print("  je  .L.else.%d", c);
     gen_stmt(node->then);
     cg_log_print("  jmp .L.end.%d", c);
@@ -465,7 +650,7 @@ static void gen_stmt(Node *node) {
     cg_log_print(".L.begin.%d:", c);
     if (node->cond) {
       gen_expr(node->cond);
-      cg_log_print("  cmp $0, %%rax");
+      cmp_zero(node->cond->ty);
       cg_log_print("  je %s", node->brk_label);
     }
     gen_stmt(node->then);
@@ -482,7 +667,7 @@ static void gen_stmt(Node *node) {
     gen_stmt(node->then);
     cg_log_print("%s:", node->cont_label);
     gen_expr(node->cond);
-    cg_log_print("  cmp $0, %%rax");
+    cmp_zero(node->cond->ty);
     cg_log_print("  jne .L.begin.%d", c);
     cg_log_print("%s:", node->brk_label);
     return;
@@ -590,6 +775,18 @@ static void emit_data(Obj *prog) {
   }
 }
 
+static void store_fp(int r, int offset, int sz) {
+  switch (sz) {
+  case 4:
+    cg_log_print("  movss %%xmm%d, %d(%%rbp)", r, offset);
+    return;
+  case 8:
+    cg_log_print("  movsd %%xmm%d, %d(%%rbp)", r, offset);
+    return;
+  }
+  unreachable();
+}
+
 static void store_gp(int r, int offset, int sz) {
   switch (sz) {
   case 1:
@@ -629,14 +826,19 @@ static void emit_text(Obj *prog) {
 
     // Save arg registers if function is variadic
     if (fn->va_area) {
-      int gp = 0;
-      for (Obj *var = fn->params; var; var = var->next)
-        gp++;
+      int gp = 0, fp = 0;
+      for (Obj *var = fn->params; var; var = var->next) {
+        if (is_flonum(var->ty))
+          fp++;
+        else
+          gp++;
+      }
+
       int off = fn->va_area->offset;
 
       // va_elem
       cg_log_print("  movl $%d, %d(%%rbp)", gp * 8, off);
-      cg_log_print("  movl $0, %d(%%rbp)", off + 4);
+      cg_log_print("  movl $%d, %d(%%rbp)", fp * 8 + 48, off + 4);
       cg_log_print("  movq %%rbp, %d(%%rbp)", off + 16);
       cg_log_print("  addq $%d, %d(%%rbp)", off + 24, off + 16);
 
@@ -658,9 +860,13 @@ static void emit_text(Obj *prog) {
     }
 
     // Save passed-by-register arguments to the stack
-    int i = 0;
-    for (Obj *var = fn->params; var; var = var->next)
-      store_gp(i++, var->offset, var->ty->size);
+    int gp = 0, fp = 0;
+    for (Obj *var = fn->params; var; var = var->next) {
+      if (is_flonum(var->ty))
+        store_fp(fp++, var->offset, var->ty->size);
+      else
+        store_gp(gp++, var->offset, var->ty->size);
+    }
 
     // Emit code
     gen_stmt(fn->body);

@@ -6,6 +6,118 @@ static char *current_filename;
 // Input string
 static char *current_input;
 
+//
+// In-memory file storage for multi-file input
+//
+
+#define MAX_FILES 64
+
+typedef struct {
+  char *filename;
+  char *contents;
+  uint32_t size;
+} FileEntry;
+
+static FileEntry file_entries[MAX_FILES];
+static int file_count = 0;
+static uint8_t *input_buffer_base = NULL;
+
+// Helper to read a little-endian uint32_t from a potentially unaligned address.
+// RISC-V requires aligned memory access, so we use memcpy to avoid alignment issues.
+static uint32_t read_u32(uint8_t *p) {
+  uint32_t val;
+  memcpy(&val, p, sizeof(val));
+  return val;
+}
+
+// Initialize the file storage by parsing the manifest from the input buffer.
+// Manifest format:
+//   [4 bytes: num_files (uint32_t)]
+//   For each file:
+//     [4 bytes: filename_len (uint32_t)]
+//     [filename_len bytes: filename]
+//     [4 bytes: offset from start of input buffer (uint32_t)]
+//     [4 bytes: size (uint32_t)]
+//   [file contents at their specified offsets...]
+void init_file_storage(uint8_t *buffer, size_t buffer_len) {
+  input_buffer_base = buffer;
+  uint8_t *p = buffer;
+
+  // Read number of files
+  if (buffer_len < 4)
+    error("manifest too short: missing file count");
+  uint32_t num_files = read_u32(p);
+  p += 4;
+
+  if (num_files > MAX_FILES)
+    error("too many files in manifest (max %d)", MAX_FILES);
+
+  file_count = num_files;
+
+  // Parse each file entry
+  for (uint32_t i = 0; i < num_files; i++) {
+    // Read filename length
+    if (p + 4 > buffer + buffer_len)
+      error("manifest truncated: missing filename length for file %d", i);
+    uint32_t filename_len = read_u32(p);
+    p += 4;
+
+    // Read filename
+    if (p + filename_len > buffer + buffer_len)
+      error("manifest truncated: missing filename for file %d", i);
+    file_entries[i].filename = xstrndup((char *)p, filename_len);
+    p += filename_len;
+
+    // Read offset
+    if (p + 4 > buffer + buffer_len)
+      error("manifest truncated: missing offset for file %d", i);
+    uint32_t offset = read_u32(p);
+    p += 4;
+
+    // Read size
+    if (p + 4 > buffer + buffer_len)
+      error("manifest truncated: missing size for file %d", i);
+    uint32_t size = read_u32(p);
+    p += 4;
+
+    file_entries[i].size = size;
+
+    // Validate offset and size
+    if (offset + size > buffer_len)
+      error("file %d data exceeds buffer bounds", i);
+
+    // Point contents to the actual data in the buffer
+    // We need to null-terminate for tokenizer, so copy and add null
+    file_entries[i].contents = xstrndup((char *)(buffer + offset), size);
+  }
+}
+
+// Look up a file by name and return its contents.
+// Returns NULL if the file is not found.
+char *read_file(char *path) {
+  for (int i = 0; i < file_count; i++) {
+    if (strcmp(file_entries[i].filename, path) == 0) {
+      return file_entries[i].contents;
+    }
+  }
+  return NULL;
+}
+
+// Get the contents of the first (main) file.
+// Returns NULL if no files are loaded.
+char *get_main_file_contents(void) {
+  if (file_count == 0)
+    return NULL;
+  return file_entries[0].contents;
+}
+
+// Get the filename of the first (main) file.
+char *get_main_file_name(void) {
+  if (file_count == 0)
+    return NULL;
+  return file_entries[0].filename;
+}
+
 // Reports an error and exit.
 void error(char *fmt, ...) {
   va_list ap;
@@ -91,6 +203,20 @@ static Token *new_token(TokenKind kind, char *start, char *end) {
   return tok;
 }
 
+// Track whether we're at the beginning of a line (for preprocessor)
+static bool at_bol;
+
+// Create a new token with at_bol tracking.
+static Token *new_token_bol(TokenKind kind, char *start, char *end) {
+  Token *tok = xcalloc(1, sizeof(Token));
+  tok->kind = kind;
+  tok->loc = start;
+  tok->len = end - start;
+  tok->at_bol = at_bol;
+  at_bol = false;
+  return tok;
+}
+
 static bool startswith(char *p, char *q) {
   return strncmp(p, q, strlen(q)) == 0;
 }
@@ -134,7 +260,8 @@ static bool is_keyword(Token *tok) {
     "struct", "union", "short", "long", "void", "typedef", "_Bool",
     "enum", "static", "goto", "break", "continue", "switch", "case",
     "default", "extern", "_Alignof", "_Alignas", "do", "signed",
-    "unsigned",
+    "unsigned", "const", "volatile", "auto", "register", "restrict",
+    "__restrict", "__restrict__", "_Noreturn", "float", "double",
   };
 
   for (int i = 0; i < sizeof(kw) / sizeof(*kw); i++)
@@ -220,7 +347,7 @@ static Token *read_string_literal(char *start) {
       buf[len++] = *p++;
   }
 
-  Token *tok = new_token(TK_STR, start, end + 1);
+  Token *tok = new_token_bol(TK_STR, start, end + 1);
   tok->ty = array_of(ty_char, len + 1);
   tok->str = buf;
   return tok;
@@ -241,7 +368,7 @@ static Token *read_char_literal(char *start) {
   if (!end)
     error_at(p, "unclosed char literal");
 
-  Token *tok = new_token(TK_NUM, start, end + 1);
+  Token *tok = new_token_bol(TK_NUM, start, end + 1);
   tok->val = c;
   tok->ty = ty_int;
   return tok;
@@ -319,13 +446,40 @@ static Token *read_int_literal(char *start) {
       ty = ty_int;
   }
 
-  Token *tok = new_token(TK_NUM, start, p);
+  Token *tok = new_token_bol(TK_NUM, start, p);
   tok->val = val;
   tok->ty = ty;
   return tok;
 }
 
-static void convert_keywords(Token *tok) {
+static Token *read_number(char *start) {
+  // Try to parse as an integer constant.
+  Token *tok = read_int_literal(start);
+  if (!strchr(".eEfF", start[tok->len]))
+    return tok;
+
+  // If it's not an integer, it must be a floating point constant.
+  char *end;
+  double val = strtod(start, &end);
+
+  Type *ty;
+  if (*end == 'f' || *end == 'F') {
+    ty = ty_float;
+    end++;
+  } else if (*end == 'l' || *end == 'L') {
+    ty = ty_double;
+    end++;
+  } else {
+    ty = ty_double;
+  }
+
+  tok = new_token_bol(TK_NUM, start, end);
+  tok->fval = val;
+  tok->ty = ty;
+  return tok;
+}
+
+void convert_keywords(Token *tok) {
   for (Token *t = tok; t->kind != TK_EOF; t = t->next)
     if (is_keyword(t))
       t->kind = TK_KEYWORD;
@@ -346,11 +500,13 @@ static void add_line_numbers(Token *tok) {
   } while (*p++);
 }
 
+
 // Tokenize a given string and returns new tokens.
 Token *tokenize(char *p) {
   current_input = p;
   Token head = {};
   Token *cur = &head;
+  at_bol = true;  // Start at beginning of line
 
   while (*p) {
     // Skip line comments.
@@ -370,15 +526,22 @@ Token *tokenize(char *p) {
       continue;
     }
 
-    // Skip whitespace characters.
+    // Handle newline - set at_bol for next token
+    if (*p == '\n') {
+      p++;
+      at_bol = true;
+      continue;
+    }
+
+    // Skip whitespace characters (except newline, handled above).
     if (isspace(*p)) {
       p++;
       continue;
     }
 
     // Numeric literal
-    if (isdigit(*p)) {
-      cur = cur->next = read_int_literal(p);
+    if (isdigit(*p) || (*p == '.' && isdigit(p[1]))) {
+      cur = cur->next = read_number(p);
       p += cur->len;
       continue;
     }
@@ -403,14 +566,14 @@ Token *tokenize(char *p) {
       do {
         p++;
       } while (is_ident2(*p));
-      cur = cur->next = new_token(TK_IDENT, start, p);
+      cur = cur->next = new_token_bol(TK_IDENT, start, p);
       continue;
     }
 
     // Punctuators
     int punct_len = read_punct(p);
     if (punct_len) {
-      cur = cur->next = new_token(TK_PUNCT, p, p + punct_len);
+      cur = cur->next = new_token_bol(TK_PUNCT, p, p + punct_len);
       p += cur->len;
       continue;
     }
@@ -418,7 +581,7 @@ Token *tokenize(char *p) {
     error_at(p, "invalid token");
   }
 
-  cur = cur->next = new_token(TK_EOF, p, p);
+  cur = cur->next = new_token_bol(TK_EOF, p, p);
   add_line_numbers(head.next);
   convert_keywords(head.next);
   return head.next;

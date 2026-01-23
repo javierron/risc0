@@ -23,6 +23,13 @@ typedef struct sha256_state sha256_state;
 // strings.c
 //
 
+typedef struct {
+  char **data;
+  int capacity;
+  int len;
+} StringArray;
+
+void strarray_push(StringArray *arr, char *s);
 char *format(char *fmt, ...);
 
 //
@@ -45,12 +52,14 @@ struct Token {
   TokenKind kind; // Token kind
   Token *next;    // Next token
   int64_t val;    // If kind is TK_NUM, its value
+  double fval;    // If kind is TK_NUM, its value
   char *loc;      // Token location
   int len;        // Token length
   Type *ty;       // Used if TK_NUM or TK_STR
   char *str;      // String literal contents including terminating '\0'
 
   int line_no;    // Line number
+  bool at_bol;    // True if this token is at beginning of line
 };
 
 void error(char *fmt, ...);
@@ -59,10 +68,23 @@ void error_tok(Token *tok, char *fmt, ...);
 bool equal(Token *tok, char *op);
 Token *skip(Token *tok, char *op);
 bool consume(Token **rest, Token *tok, char *str);
+void convert_keywords(Token *tok);
 Token *tokenize(char *p);
+
+// Multi-file input support
+void init_file_storage(uint8_t *buffer, size_t buffer_len);
+char *read_file(char *path);
+char *get_main_file_contents(void);
+char *get_main_file_name(void);
 
 #define unreachable() \
   error("internal error at %s:%d", __FILE__, __LINE__)
+
+//
+// preprocess.c
+//
+
+Token *preprocess(Token *tok);
 
 //
 // parse.c
@@ -200,6 +222,7 @@ struct Node {
 
   // Numeric literal
   int64_t val;
+  double fval;
 };
 
 Node *new_cast(Node *expr, Type *ty);
@@ -216,6 +239,8 @@ typedef enum {
   TY_SHORT,
   TY_INT,
   TY_LONG,
+  TY_FLOAT,
+  TY_DOUBLE,
   TY_ENUM,
   TY_PTR,
   TY_FUNC,
@@ -242,6 +267,7 @@ struct Type {
 
   // Declaration
   Token *name;
+  Token *name_pos;
 
   // Array
   int array_len;
@@ -281,7 +307,12 @@ extern Type *ty_ushort;
 extern Type *ty_uint;
 extern Type *ty_ulong;
 
+extern Type *ty_float;
+extern Type *ty_double;
+
 bool is_integer(Type *ty);
+bool is_flonum(Type *ty);
+bool is_numeric(Type *ty);
 Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *func_type(Type *return_ty);
