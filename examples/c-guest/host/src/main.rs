@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
     let consensus_elf = program_binary.encode();
 
     // Read program source from file
-    let program_source = fs::read_to_string("./main.c")?;
+    let program_source = fs::read_to_string("./input/main.c")?;
     let bytes_i8: Vec<i8> = program_source.as_bytes().iter().map(|&b| b as i8).collect();
 
     let env = ExecutorEnv::builder()

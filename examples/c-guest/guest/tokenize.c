@@ -376,6 +376,35 @@ Token *tokenize(char *p) {
       continue;
     }
 
+    // Skip preprocessor directives (lines starting with #).
+    // Check if we're at the start of the input or after a newline.
+    if (*p == '#') {
+      bool at_line_start = (p == current_input);
+      if (!at_line_start) {
+        // Check if the previous non-whitespace before p on this line is a newline
+        char *check = p - 1;
+        while (check >= current_input && *check != '\n' && isspace(*check))
+          check--;
+        at_line_start = (check < current_input || *check == '\n');
+      }
+      if (at_line_start) {
+        // Skip the entire directive line, handling line continuations
+        while (*p) {
+          if (*p == '\n') {
+            p++;
+            break;
+          }
+          // Handle line continuation (backslash followed by newline)
+          if (*p == '\\' && *(p + 1) == '\n') {
+            p += 2;
+            continue;
+          }
+          p++;
+        }
+        continue;
+      }
+    }
+
     // Numeric literal
     if (isdigit(*p)) {
       cur = cur->next = read_int_literal(p);

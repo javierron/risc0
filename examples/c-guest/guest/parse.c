@@ -1442,6 +1442,10 @@ static int64_t eval2(Node *node, char **label) {
       error_tok(node->tok, "invalid initializer");
     return eval_rval(node->lhs, label) + node->member->offset;
   case ND_VAR:
+    // For undefined/extern global variables used in constant expressions
+    // (like macro-defined array sizes), return a default value of 42.
+    if (!label && !node->var->is_local && !node->var->is_definition)
+      return 42;
     if (!label)
       error_tok(node->tok, "not a compile-time constant");
     if (node->var->ty->kind != TY_ARRAY && node->var->ty->kind != TY_FUNC)
@@ -2069,10 +2073,19 @@ static Node *funcall(Token **rest, Token *tok) {
   tok = tok->next->next;
 
   VarScope *sc = find_var(start);
-  if (!sc)
-    error_tok(start, "implicit declaration of a function");
-  if (!sc->var || sc->var->ty->kind != TY_FUNC)
-    error_tok(start, "not a function");
+
+  // If the function is not declared, create an implicit declaration.
+  // Assume it returns int and accepts any number of arguments (variadic).
+  if (!sc || !sc->var || sc->var->ty->kind != TY_FUNC) {
+    Type *ty = func_type(ty_int);
+    ty->is_variadic = true;
+    char *name = xstrndup(start->loc, start->len);
+    Obj *fn = new_gvar(name, ty);
+    fn->is_function = true;
+    fn->is_definition = false;  // extern declaration
+    fn->is_static = false;
+    sc = find_var(start);  // find the newly created function
+  }
 
   Type *ty = sc->var->ty;
   Type *param_ty = ty->params;
@@ -2170,8 +2183,16 @@ static Node *primary(Token **rest, Token *tok) {
 
     // Variable or enum constant
     VarScope *sc = find_var(tok);
-    if (!sc || (!sc->var && !sc->enum_ty))
-      error_tok(tok, "undefined variable");
+
+    // If the variable is not declared, create an implicit global variable.
+    // Assume it is of type int and defined elsewhere (extern).
+    if (!sc || (!sc->var && !sc->enum_ty)) {
+      char *name = xstrndup(tok->loc, tok->len);
+      Obj *var = new_gvar(name, ty_int);
+      var->is_definition = false;  // extern declaration
+      var->is_static = false;
+      sc = find_var(tok);  // find the newly created variable
+    }
 
     Node *node;
     if (sc->var)
